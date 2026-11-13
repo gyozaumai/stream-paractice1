@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>はじめての釣り場さがし</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root {
+  --bg: #f2f6f8; --card: #ffffff; --fg: #15232e; --muted: #5b6b78; --line: #d6e0e6;
+  --sea: #0d6e8f; --sea-soft: #e1f1f6; --good: #1f8a5b; --mid: #c98a16; --low: #8a97a3;
+  --warn: #b8432f;
+  --body: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e171d; --card: #16232b; --fg: #e4edf2; --muted: #93a5b1; --line: #2a3a45;
+    --sea: #3fa9cc; --sea-soft: #173341; --good: #3cb57f; --mid: #e0a43a; --low: #6f7f8b; --warn: #e06a55;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--body); line-height: 1.6; }
+header { background: var(--sea); color: #fff; padding: 14px 16px 0; }
+header h1 { margin: 0; font-size: 1.25rem; }
+header p { margin: 2px 0 10px; font-size: .85rem; opacity: .9; }
+nav { display: flex; gap: 4px; }
+nav button {
+  flex: 1; border: 0; background: transparent; color: #fff; opacity: .75; padding: 10px 4px;
+  font: inherit; font-weight: 700; border-bottom: 3px solid transparent; cursor: pointer;
+}
+nav button[aria-selected="true"] { opacity: 1; border-bottom-color: #fff; }
+main { max-width: 1100px; margin: 0 auto; padding: 14px; }
+.panel[hidden] { display: none; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input[type="search"], select {
+  font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); color: var(--fg);
+}
+input[type="search"] { flex: 1 1 200px; min-width: 0; }
+.btn {
+  font: inherit; font-weight: 700; padding: 9px 14px; border-radius: 8px; border: 1px solid var(--sea);
+  background: var(--sea); color: #fff; cursor: pointer;
+}
+.btn.ghost { background: transparent; color: var(--sea); }
+.btn:disabled { opacity: .5; cursor: default; }
+.filters { margin-top: 10px; font-size: .9rem; color: var(--muted); }
+.filters label { display: inline-flex; gap: 4px; align-items: center; margin-right: 12px; cursor: pointer; }
+.layout { display: grid; gap: 12px; grid-template-columns: 1fr; }
+@media (min-width: 860px) { .layout { grid-template-columns: 1.1fr 1fr; } #map { position: sticky; top: 12px; } }
+#map { height: 360px; border-radius: 12px; border: 1px solid var(--line); z-index: 0; }
+@media (min-width: 860px) { #map { height: 600px; } }
+#status { font-size: .9rem; color: var(--muted); margin: 0 0 8px; min-height: 1.6em; }
+#status.error { color: var(--warn); }
+.spot { cursor: pointer; transition: border-color .15s; }
+.spot:hover, .spot.active { border-color: var(--sea); }
+.spot h3 { margin: 0; font-size: 1.05rem; }
+.spot .meta { font-size: .85rem; color: var(--muted); }
+.score { font-weight: 800; white-space: nowrap; }
+.score.s-good { color: var(--good); } .score.s-mid { color: var(--mid); } .score.s-low { color: var(--low); }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.tag { font-size: .78rem; padding: 2px 8px; border-radius: 99px; background: var(--sea-soft); color: var(--fg); }
+.tag.no { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+.spot .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.spot .actions a, .spot .actions button { font-size: .85rem; padding: 6px 10px; }
+a.btn { text-decoration: none; display: inline-block; }
+.note { font-size: .8rem; color: var(--muted); }
+.empty { text-align: center; color: var(--muted); padding: 24px 8px; }
+.guide h2 { font-size: 1.1rem; margin: 0 0 8px; color: var(--sea); }
+.guide ul { padding-left: 1.2em; margin: 6px 0; }
+.check label { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; cursor: pointer; }
+.check input { margin-top: 5px; }
+.typegrid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.typegrid .card { margin: 0; }
+.typegrid h3 { margin: 0 0 4px; font-size: 1rem; }
+.stars { color: var(--mid); letter-spacing: 1px; }
+.warnbox { border-left: 4px solid var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎣 はじめての釣り場さがし</h1>
+  <p>トイレ・駐車場・釣具店が近い「初心者にやさしい釣り場」を地図から探せます</p>
+  <nav role="tablist">
+    <button role="tab" aria-selected="true" data-tab="search">探す</button>
+    <button role="tab" aria-selected="false" data-tab="saved">行きたい <span id="savedCount"></span></button>
+    <button role="tab" aria-selected="false" data-tab="guide">初心者ガイド</button>
+  </nav>
+</header>
+
+<main>
+  <!-- 探す -->
+  <section class="panel" id="panel-search">
+    <div class="card">
+      <form class="row" id="searchForm">
+        <input type="search" id="place" placeholder="地名・駅名で探す（例: 横浜、明石駅）" autocomplete="off">
+        <button class="btn" type="submit">検索</button>
+        <button class="btn ghost" type="button" id="locBtn">📍 現在地</button>
+      </form>
+      <div class="filters row">
+        <label>範囲
+          <select id="radius">
+            <option value="5000">5km</option>
+            <option value="10000" selected>10km</option>
+            <option value="20000">20km</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="fToilet"> トイレが近い</label>
+        <label><input type="checkbox" id="fParking"> 駐車場が近い</label>
+        <label><input type="checkbox" id="fFacility"> 釣り施設・釣り公園のみ</label>
+      </div>
+      <p class="note">地図をタップした場所の周辺も探せます。</p>
+    </div>
+
+    <div class="layout">
+      <div>
+        <p id="status">地名を入れるか「現在地」を押してください。</p>
+        <div id="results"></div>
+      </div>
+      <div id="map"></div>
+    </div>
+    <p class="note">データ: © OpenStreetMap contributors（Overpass API / Nominatim）。登録されていない釣り場もあります。
+      釣り禁止・立入禁止になっている場所もあるので、行く前に現地の看板や自治体・施設の情報を必ず確認してください。</p>
+  </section>
+
+  <!-- 行きたいリスト -->
+  <section class="panel" id="panel-saved" hidden>
+    <div id="savedList"></div>
+  </section>
+
+  <!-- ガイド -->
+  <section class="panel guide" id="panel-guide" hidden>
+    <div class="card">
+      <h2>初心者におすすめの釣り場タイプ</h2>
+      <div class="typegrid">
+        <div class="card"><h3>海釣り公園・釣り施設 <span class="stars">★★★★★</span></h3>
+          柵・トイレ・売店があり、竿のレンタルやスタッフに質問できる所も。最初の1回はここが一番安心。</div>
+        <div class="card"><h3>管理釣り場・釣り堀 <span class="stars">★★★★★</span></h3>
+          魚が放流されていて釣れやすい。道具レンタルが多く、手ぶらでOKな所も。</div>
+        <div class="card"><h3>足場の良い堤防・岸壁 <span class="stars">★★★★☆</span></h3>
+          サビキ釣りでアジ・イワシ・サバが狙える定番。柵がない場所が多いので注意。</div>
+        <div class="card"><h3>河川・湖 <span class="stars">★★★☆☆</span></h3>
+          ハゼ釣りなどは手軽。ただし遊漁券（釣りの許可証）が必要な場所が多い。</div>
+        <div class="card"><h3>磯・テトラポッド <span class="stars">★☆☆☆☆</span></h3>
+          滑りやすく転落事故が多い。初心者は避けましょう。</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>このアプリの「初心者おすすめ度」の決め方</h2>
+      <ul>
+        <li>釣り公園・管理釣り場などの施設か（+40）／釣り場として登録されているか（+25）／桟橋・岸壁か（+15）</li>
+        <li>400m以内にトイレ（+20）、駐車場（+15）</li>
+        <li>1km以内にコンビニ（+10）、5km以内に釣具店（+10）</li>
+      </ul>
+      <p class="note">あくまで目安です。実際の釣果や混雑、釣り禁止かどうかは反映されていません。</p>
+    </div>
+
+    <div class="card check">
+      <h2>持ち物チェックリスト（サビキ釣りの場合）</h2>
+      <div id="checklist"></div>
+      <button class="btn ghost" type="button" id="resetCheck">チェックをリセット</button>
+    </div>
+
+    <div class="card">
+      <h2>はじめての1日のコツ</h2>
+      <ul>
+        <li><b>時間帯</b>: 日の出前後・日没前後（「朝マヅメ・夕マヅメ」）が一番釣れやすい。</li>
+        <li><b>釣り方</b>: 最初はサビキ釣り（エサかごに撒き餌を入れて、疑似針で群れを釣る）がおすすめ。</li>
+        <li><b>釣具店で聞く</b>: 「今なにが釣れてますか？」と聞けば、仕掛けもポイントも教えてもらえることが多い。</li>
+        <li><b>周りを見る</b>: 釣れている人の仕掛けや深さ（タナ）をまねするのが近道。</li>
+        <li><b>マナー</b>: ゴミ・撒き餌は持ち帰る／隣の人と十分間隔をあける／後ろに人がいないか確認して投げる。</li>
+      </ul>
+    </div>
+
+    <div class="card warnbox">
+      <h2>安全のために</h2>
+      <ul>
+        <li>ライフジャケットは必ず着用（子どもは特に）。</li>
+        <li>「釣り禁止」「立入禁止」の場所には入らない。</li>
+        <li>天気・風・波の予報を確認。風速が強い日や雷の予報があれば中止。</li>
+        <li>フグ・ゴンズイ・アイゴなど毒のある魚は素手で触らない。わからない魚は触らずリリース。</li>
+        <li>できれば1人ではなく誰かと行く。行き先を家族に伝えておく。</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ---------- 設定 ----------
+const OVERPASS = "https://overpass-api.de/api/interpreter";
+const NOMINATIM = "https://nominatim.openstreetmap.org/search";
+const SAVE_KEY = "fishspot.saved.v1";
+const CHECK_KEY = "fishspot.check.v1";
+const CHECK_ITEMS = [
+  "サビキ竿セット（竿・リール・糸がセットの物で十分）",
+  "サビキ仕掛け（予備も2〜3個）",
+  "撒き餌（アミエビ）とスプーン",
+  "水くみバケツ（ロープ付き）",
+  "クーラーボックスと保冷剤",
+  "フィッシュグリップ（魚つかみ）・ハサミ",
+  "タオル・ウェットティッシュ",
+  "ゴミ袋",
+  "ライフジャケット",
+  "帽子・日焼け止め・飲み物",
+];
+
+// ---------- 状態 ----------
+let spots = [];
+let activeId = null;
+let saved = loadJSON(SAVE_KEY, {});
+let lastCenter = null;
+const markers = new Map();
+
+function loadJSON(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
+function saveJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---------- 地図 ----------
+const map = L.map("map").setView([35.45, 139.64], 10);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "© OpenStreetMap contributors",
+}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+let centerMarker = null;
+map.on("click", (e) => searchAround(e.latlng.lat, e.latlng.lng, "タップした地点"));
+
+// ---------- タブ ----------
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".panel").forEach((p) => p.hidden = p.id !== "panel-" + b.dataset.tab);
+  if (b.dataset.tab === "search") setTimeout(() => map.invalidateSize(), 0);
+  if (b.dataset.tab === "saved") renderSaved();
+}));
+
+// ---------- 検索 ----------
+function setStatus(msg, isError = false) {
+  const el = $("#status"); el.textContent = msg; el.classList.toggle("error", isError);
+}
+
+$("#searchForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = $("#place").value.trim();
+  if (!q) return;
+  setStatus(`「${q}」の場所を調べています…`);
+  try {
+    const url = `${NOMINATIM}?format=json&limit=1&countrycodes=jp&accept-language=ja&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    if (!data.length) return setStatus(`「${q}」が見つかりませんでした。別の言い方で試してください。`, true);
+    searchAround(+data[0].lat, +data[0].lon, q);
+  } catch (err) {
+    setStatus("地名検索に失敗しました。通信状況を確認してもう一度お試しください。", true);
+  }
+});
+
+$("#locBtn").addEventListener("click", () => {
+  if (!navigator.geolocation) return setStatus("このブラウザは現在地の取得に対応していません。", true);
+  setStatus("現在地を取得しています…");
+  navigator.geolocation.getCurrentPosition(
+    (p) => searchAround(p.coords.latitude, p.coords.longitude, "現在地"),
+    () => setStatus("現在地を取得できませんでした。位置情報の許可を確認するか、地名で検索してください。", true),
+    { enableHighAccuracy: false, timeout: 10000 }
+  );
+});
+
+$("#radius").addEventListener("change", () => lastCenter && searchAround(...lastCenter));
+["#fToilet", "#fParking", "#fFacility"].forEach((s) => $(s).addEventListener("change", render));
+
+function buildQuery(lat, lon, r) {
+  const a = `(around:${r},${lat},${lon})`;
+  return `[out:json][timeout:40];
+(
+  nwr["leisure"="fishing"]${a};
+  nwr["fishing"="yes"]${a};
+  nwr["sport"="fishing"]${a};
+  nwr["man_made"="pier"]["fishing"!="no"]${a};
+  nwr["name"~"釣り公園|海釣|釣り堀|釣堀|管理釣|フィッシングパーク|つり公園"]${a};
+)->.spots;
+.spots out center tags;
+nwr["amenity"="toilets"](around.spots:400);
+out center tags;
+nwr["amenity"="parking"](around.spots:400);
+out center tags;
+nwr["shop"="convenience"](around.spots:1000);
+out center tags;
+nwr["shop"="fishing"](around:${r + 5000},${lat},${lon});
+out center tags;`;
+}
+
+let reqSeq = 0;
+async function searchAround(lat, lon, label) {
+  const r = +$("#radius").value;
+  lastCenter = [lat, lon, label];
+  const seq = ++reqSeq;
+  map.setView([lat, lon], r <= 5000 ? 13 : r <= 10000 ? 12 : 11);
+  if (centerMarker) centerMarker.remove();
+  centerMarker = L.circle([lat, lon], { radius: r, color: "#0d6e8f", weight: 1, fillOpacity: 0.04 }).addTo(map);
+  setStatus(`${label}の周辺${r / 1000}kmの釣り場を探しています…（10〜20秒かかることがあります）`);
+  $("#results").innerHTML = "";
+  layer.clearLayers(); markers.clear();
+  try {
+    const res = await fetch(OVERPASS, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "data=" + encodeURIComponent(buildQuery(lat, lon, r)),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    if (seq !== reqSeq) return; // 新しい検索が始まっていたら捨てる
+    spots = analyze(data.elements || [], lat, lon);
+    render();
+  } catch (err) {
+    if (seq !== reqSeq) return;
+    setStatus("釣り場データの取得に失敗しました。サーバーが混んでいる可能性があります。少し待ってから再度お試しください。", true);
+  }
+}
+
+// ---------- 解析・スコア ----------
+function pos(el) {
+  if (el.lat != null) return [el.lat, el.lon];
+  if (el.center) return [el.center.lat, el.center.lon];
+  return null;
+}
+function dist(a, b) {
+  const R = 6371000, t = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * t, dLon = (b[1] - a[1]) * t;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * t) * Math.cos(b[0] * t) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function nearest(p, list) {
+  let best = null;
+  for (const q of list) { const d = dist(p, q.p); if (!best || d < best.d) best = { d, name: q.name }; }
+  return best;
+}
+const FACILITY_RE = /釣り公園|海釣|釣り堀|釣堀|管理釣|フィッシングパーク|つり公園|釣り施設|フィッシングエリア/;
+
+function classify(t) {
+  const name = t.name || "";
+  if (FACILITY_RE.test(name) || (t.leisure === "fishing" && t.fee === "yes")) return { kind: "facility", label: "釣り施設・釣り公園", base: 40 };
+  if (t.leisure === "fishing" || t.fishing === "yes" || t.sport === "fishing") return { kind: "spot", label: "釣り場", base: 25 };
+  if (t.man_made === "pier") return { kind: "pier", label: "桟橋・岸壁", base: 15 };
+  return { kind: "spot", label: "釣り場", base: 20 };
+}
+function isAmenity(t) {
+  return t.amenity === "toilets" || t.amenity === "parking" || t.shop === "convenience" || t.shop === "fishing";
+}
+
+function analyze(elements, cLat, cLon) {
+  const toilets = [], parking = [], konbini = [], tackle = [], raw = [];
+  const seen = new Set();
+  for (const el of elements) {
+    const t = el.tags || {}; const p = pos(el); if (!p) continue;
+    const key = el.type + el.id; if (seen.has(key)) continue; seen.add(key);
+    const item = { p, name: t.name || "" };
+    if (t.amenity === "toilets") toilets.push(item);
+    else if (t.amenity === "parking") parking.push(item);
+    else if (t.shop === "convenience") konbini.push(item);
+    else if (t.shop === "fishing") tackle.push(item);
+    if (!isAmenity(t)) raw.push({ el, t, p });
+  }
+  const out = [];
+  for (const { el, t, p } of raw) {
+    if (t.fishing === "no" || t.access === "no" || t.access === "private") continue;
+    const cls = classify(t);
+    const nT = nearest(p, toilets), nP = nearest(p, parking), nK = nearest(p, konbini), nS = nearest(p, tackle);
+    const has = {
+      toilet: nT && nT.d <= 400, parking: nP && nP.d <= 400,
+      konbini: nK && nK.d <= 1000, tackle: nS && nS.d <= 5000,
+    };
+    let score = cls.base + (has.toilet ? 20 : 0) + (has.parking ? 15 : 0) + (has.konbini ? 10 : 0) + (has.tackle ? 10 : 0) + (t.name ? 5 : 0);
+    score = Math.min(100, score);
+    const name = t.name || (cls.kind === "pier" ? "名前のない桟橋・岸壁" : "名前のない釣り場");
+    out.push({
+      id: el.type + "/" + el.id, name, lat: p[0], lon: p[1], cls, score, has,
+      near: { toilet: nT, parking: nP, konbini: nK, tackle: nS },
+      fromCenter: dist([cLat, cLon], p), fee: t.fee, opening: t.opening_hours, website: t.website || t["contact:website"],
+    });
+  }
+  // 名前なしの桟橋が大量に出るのを防ぐため、同名・近接の重複を間引く
+  out.sort((a, b) => b.score - a.score || a.fromCenter - b.fromCenter);
+  const dedup = [];
+  for (const s of out) {
+    if (dedup.some((d) => d.name === s.name && dist([d.lat, d.lon], [s.lat, s.lon]) < 300)) continue;
+    dedup.push(s);
+  }
+  return dedup;
+}
+
+function scoreClass(s) { return s >= 70 ? "s-good" : s >= 45 ? "s-mid" : "s-low"; }
+function scoreColor(s) { return s >= 70 ? "#1f8a5b" : s >= 45 ? "#c98a16" : "#8a97a3"; }
+function stars(s) { const n = Math.max(1, Math.round(s / 20)); return "★".repeat(n) + "☆".repeat(5 - n); }
+function fmtDist(d) { return d < 1000 ? `${Math.round(d / 10) * 10}m` : `${(d / 1000).toFixed(1)}km`; }
+
+// ---------- 表示 ----------
+function filtered() {
+  return spots.filter((s) =>
+    (!$("#fToilet").checked || s.has.toilet) &&
+    (!$("#fParking").checked || s.has.parking) &&
+    (!$("#fFacility").checked || s.cls.kind === "facility"));
+}
+
+function spotCard(s, { inSaved = false } = {}) {
+  const tag = (ok, yes, no) => `<span class="tag ${ok ? "" : "no"}">${ok ? yes : no}</span>`;
+  const n = s.near || {};
+  const isSaved = !!saved[s.id];
+  return `<article class="card spot ${s.id === activeId ? "active" : ""}" data-id="${esc(s.id)}">
+    <div class="row" style="justify-content:space-between">
+      <h3>${esc(s.name)}</h3>
+      <span class="score ${scoreClass(s.score)}" title="初心者おすすめ度">${stars(s.score)} ${s.score}</span>
+    </div>
+    <div class="meta">${esc(s.cls.label)}${s.fromCenter != null && !inSaved ? `・中心から${fmtDist(s.fromCenter)}` : ""}${s.fee === "yes" ? "・有料" : ""}${s.opening ? `・営業時間 ${esc(s.opening)}` : ""}</div>
+    <div class="tags">
+      ${tag(s.has.toilet, `🚻 トイレ ${n.toilet ? fmtDist(n.toilet.d) : ""}`, "トイレ近くに情報なし")}
+      ${tag(s.has.parking, `🅿️ 駐車場 ${n.parking ? fmtDist(n.parking.d) : ""}`, "駐車場近くに情報なし")}
+      ${tag(s.has.konbini, `🏪 コンビニ ${n.konbini ? fmtDist(n.konbini.d) : ""}`, "コンビニ遠め")}
+      ${tag(s.has.tackle, `🎣 釣具店 ${n.tackle ? fmtDist(n.tackle.d) : ""}`, "釣具店情報なし")}
+    </div>
+    <div class="actions">
+      <a class="btn ghost" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}">🚗 ルート</a>
+      ${s.website ? `<a class="btn ghost" target="_blank" rel="noopener" href="${esc(s.website)}">公式サイト</a>` : ""}
+      <button class="btn ${isSaved ? "" : "ghost"}" data-save="${esc(s.id)}">${isSaved ? "★ 行きたい登録済み" : "☆ 行きたい"}</button>
+    </div>
+  </article>`;
+}
+
+function render() {
+  const list = filtered();
+  layer.clearLayers(); markers.clear();
+  const label = lastCenter ? lastCenter[2] : "";
+  if (!spots.length) {
+    setStatus(`${label}の周辺では釣り場が見つかりませんでした。範囲を広げるか、海や川に近い場所で探してみてください。`);
+    $("#results").innerHTML = "";
+    return;
+  }
+  setStatus(`${label}の周辺で${spots.length}件見つかりました${list.length !== spots.length ? `（条件に合うのは${list.length}件）` : ""}。おすすめ度が高い順です。`);
+  $("#results").innerHTML = list.length
+    ? list.slice(0, 60).map((s) => spotCard(s)).join("")
+    : `<div class="card empty">条件に合う釣り場がありません。チェックを外してみてください。</div>`;
+  for (const s of list) {
+    const m = L.circleMarker([s.lat, s.lon], {
+      radius: 9, color: "#fff", weight: 2, fillColor: scoreColor(s.score), fillOpacity: 0.95,
+    }).addTo(layer).bindPopup(`<b>${esc(s.name)}</b><br>${esc(s.cls.label)}<br>おすすめ度 ${s.score}`);
+    m.on("click", () => highlight(s.id, true));
+    markers.set(s.id, m);
+  }
+}
+
+function highlight(id, scroll) {
+  activeId = id;
+  document.querySelectorAll(".spot").forEach((el) => el.classList.toggle("active", el.dataset.id === id));
+  if (scroll) document.querySelector(`#results .spot[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+document.addEventListener("click", (e) => {
+  const saveBtn = e.target.closest("[data-save]");
+  if (saveBtn) {
+    const id = saveBtn.dataset.save;
+    if (saved[id]) delete saved[id];
+    else { const s = spots.find((x) => x.id === id); if (s) saved[id] = { ...s, savedAt: Date.now() }; }
+    saveJSON(SAVE_KEY, saved);
+    updateSavedCount();
+    if (!$("#panel-saved").hidden) renderSaved(); else render();
+    return;
+  }
+  if (e.target.closest("a")) return;
+  const card = e.target.closest("#results .spot");
+  if (card) {
+    const s = spots.find((x) => x.id === card.dataset.id);
+    if (s) { highlight(s.id, false); map.setView([s.lat, s.lon], 16); markers.get(s.id)?.openPopup(); }
+  }
+});
+
+// ---------- 行きたいリスト ----------
+function updateSavedCount() {
+  const n = Object.keys(saved).length;
+  $("#savedCount").textContent = n ? `(${n})` : "";
+}
+function renderSaved() {
+  const list = Object.values(saved).sort((a, b) => b.savedAt - a.savedAt);
+  $("#savedList").innerHTML = list.length
+    ? list.map((s) => spotCard(s, { inSaved: true })).join("")
+    : `<div class="card empty">まだありません。「探す」で気になる釣り場の「☆ 行きたい」を押すとここに保存されます。</div>`;
+}
+
+// ---------- チェックリスト ----------
+function renderChecklist() {
+  const st = loadJSON(CHECK_KEY, {});
+  $("#checklist").innerHTML = CHECK_ITEMS.map((t, i) =>
+    `<label><input type="checkbox" data-i="${i}" ${st[i] ? "checked" : ""}> <span>${esc(t)}</span></label>`).join("");
+}
+$("#checklist").addEventListener("change", (e) => {
+  const st = loadJSON(CHECK_KEY, {}); st[e.target.dataset.i] = e.target.checked; saveJSON(CHECK_KEY, st);
+});
+$("#resetCheck").addEventListener("click", () => { saveJSON(CHECK_KEY, {}); renderChecklist(); });
+
+renderChecklist();
+updateSavedCount();
+</script>
+</body>
+</html>
