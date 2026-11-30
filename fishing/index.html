@@ -259,13 +259,34 @@ $("#searchForm").addEventListener("submit", async (e) => {
 });
 
 $("#locBtn").addEventListener("click", () => {
-  if (!navigator.geolocation) return setStatus("このブラウザは現在地の取得に対応していません。", true);
-  setStatus("現在地を取得しています…");
-  navigator.geolocation.getCurrentPosition(
-    (p) => searchAround(p.coords.latitude, p.coords.longitude, "現在地"),
-    () => setStatus("現在地を取得できませんでした。位置情報の許可を確認するか、地名で検索してください。", true),
-    { enableHighAccuracy: false, timeout: 10000 }
-  );
+  const fallback = "地名で検索するか、地図をタップして探してください。";
+  if (!navigator.geolocation) return setStatus("このブラウザは現在地の取得に対応していません。" + fallback, true);
+  if (window.isSecureContext === false) {
+    return setStatus("このページは http:// で開かれているため、ブラウザが現在地を使わせてくれません。https:// のURL（GitHub Pages など）で開いてください。" + fallback, true);
+  }
+  const btn = $("#locBtn");
+  btn.disabled = true;
+  setStatus("現在地を取得しています…（ブラウザに「位置情報の使用を許可しますか？」と出たら「許可」を押してください）");
+  const ok = (p) => { btn.disabled = false; searchAround(p.coords.latitude, p.coords.longitude, "現在地"); };
+  const fail = (err) => {
+    btn.disabled = false;
+    let msg;
+    if (err.code === 1) {
+      msg = location.protocol === "file:"
+        ? "ファイルを直接開いているため、ブラウザが位置情報をブロックした可能性があります。GitHub Pages など https:// のURLで開くと使えます。"
+        : "位置情報の使用が許可されていません。アドレスバー左の🔒（またはサイト設定）から位置情報を「許可」にして、もう一度押してください。スマホの場合は端末の設定でブラウザの位置情報もオンにしてください。";
+    } else if (err.code === 3) {
+      msg = "現在地の取得に時間がかかりすぎました。電波の良い場所でもう一度お試しください。";
+    } else {
+      msg = "現在地がわかりませんでした。端末の位置情報サービス（Wi-Fi・GPS）がオンになっているか確認してください。";
+    }
+    setStatus(msg + fallback, true);
+  };
+  // まず素早い大まかな取得、失敗したら(拒否以外)時間をかけて再挑戦
+  navigator.geolocation.getCurrentPosition(ok, (err) => {
+    if (err.code === 1) return fail(err);
+    navigator.geolocation.getCurrentPosition(ok, fail, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
 });
 
 $("#radius").addEventListener("change", () => lastCenter && searchAround(...lastCenter));
