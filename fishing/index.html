@@ -190,7 +190,12 @@ a.btn { text-decoration: none; display: inline-block; }
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 // ---------- 設定 ----------
-const OVERPASS = "https://overpass-api.de/api/interpreter";
+// 本家が混んでいるときは順にミラーを試す
+const OVERPASS_SERVERS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+];
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
 const SAVE_KEY = "fishspot.saved.v1";
 const CHECK_KEY = "fishspot.check.v1";
@@ -274,7 +279,9 @@ $("#locBtn").addEventListener("click", () => {
     if (err.code === 1) {
       msg = location.protocol === "file:"
         ? "ファイルを直接開いているため、ブラウザが位置情報をブロックした可能性があります。GitHub Pages など https:// のURLで開くと使えます。"
-        : "位置情報の使用が許可されていません。アドレスバー左の🔒（またはサイト設定）から位置情報を「許可」にして、もう一度押してください。スマホの場合は端末の設定でブラウザの位置情報もオンにしてください。";
+        : /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+          ? "位置情報が許可されていません。iPhoneの「設定」→「プライバシーとセキュリティ」→「位置情報サービス」→「Safari Webサイト」を「使用中のみ許可」にし、Safariのアドレスバーの「ぁあ」→「Webサイトの設定」→「位置情報」を「許可」か「確認」にしてから、ページを再読み込みしてもう一度押してください。"
+          : "位置情報の使用が許可されていません。アドレスバー左の🔒（またはサイト設定）から位置情報を「許可」にして、もう一度押してください。スマホの場合は端末の設定でブラウザの位置情報もオンにしてください。";
     } else if (err.code === 3) {
       msg = "現在地の取得に時間がかかりすぎました。電波の良い場所でもう一度お試しください。";
     } else {
@@ -294,13 +301,14 @@ $("#radius").addEventListener("change", () => lastCenter && searchAround(...last
 
 function buildQuery(lat, lon, r) {
   const a = `(around:${r},${lat},${lon})`;
-  return `[out:json][timeout:40];
+  return `[out:json][timeout:25];
 (
   nwr["leisure"="fishing"]${a};
   nwr["fishing"="yes"]${a};
   nwr["sport"="fishing"]${a};
   nwr["man_made"="pier"]["fishing"!="no"]${a};
-  nwr["name"~"釣り公園|海釣|釣り堀|釣堀|管理釣|フィッシングパーク|つり公園"]${a};
+  nwr["leisure"~"^(park|sports_centre|pitch|water_park)$"]["name"~"釣|フィッシング|海づり|海つり|つり堀|づり公園|つり公園"]${a};
+  nwr["tourism"="attraction"]["name"~"釣|フィッシング|海づり|海つり|つり堀|づり公園|つり公園"]${a};
 )->.spots;
 .spots out center tags;
 nwr["amenity"="toilets"](around.spots:400);
@@ -311,6 +319,33 @@ nwr["shop"="convenience"](around.spots:1000);
 out center tags;
 nwr["shop"="fishing"](around:${r + 5000},${lat},${lon});
 out center tags;`;
+}
+
+async function fetchOverpass(query, onRetry) {
+  let lastErr;
+  for (let i = 0; i < OVERPASS_SERVERS.length; i++) {
+    if (i > 0) onRetry(i);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 35000);
+    try {
+      const res = await fetch(OVERPASS_SERVERS[i], {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "data=" + encodeURIComponent(query),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      // サーバー側タイムアウト時は 200 で remark が返る
+      if (data.remark && /runtime error|timed out/i.test(data.remark) && !(data.elements || []).length) throw new Error(data.remark);
+      return data;
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr;
 }
 
 let reqSeq = 0;
@@ -325,19 +360,15 @@ async function searchAround(lat, lon, label) {
   $("#results").innerHTML = "";
   layer.clearLayers(); markers.clear();
   try {
-    const res = await fetch(OVERPASS, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "data=" + encodeURIComponent(buildQuery(lat, lon, r)),
+    const data = await fetchOverpass(buildQuery(lat, lon, r), (i) => {
+      if (seq === reqSeq) setStatus(`混んでいるので別のサーバー（${i + 1}/${OVERPASS_SERVERS.length}）で探しています…`);
     });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const data = await res.json();
     if (seq !== reqSeq) return; // 新しい検索が始まっていたら捨てる
     spots = analyze(data.elements || [], lat, lon);
     render();
   } catch (err) {
     if (seq !== reqSeq) return;
-    setStatus("釣り場データの取得に失敗しました。サーバーが混んでいる可能性があります。少し待ってから再度お試しください。", true);
+    setStatus(`釣り場データの取得に失敗しました（${err.name === "AbortError" ? "時間切れ" : err.message || "通信エラー"}）。範囲を5kmにするか、少し待ってから再度お試しください。`, true);
   }
 }
 
@@ -358,7 +389,7 @@ function nearest(p, list) {
   for (const q of list) { const d = dist(p, q.p); if (!best || d < best.d) best = { d, name: q.name }; }
   return best;
 }
-const FACILITY_RE = /釣り公園|海釣|釣り堀|釣堀|管理釣|フィッシングパーク|つり公園|釣り施設|フィッシングエリア/;
+const FACILITY_RE = /釣り?公園|海釣|海づり|海つり|釣り?堀|つり堀|管理釣|フィッシング|[つづ]り公園|[つづ]り施設|釣り?施設|釣り?センター/;
 
 function classify(t) {
   const name = t.name || "";
