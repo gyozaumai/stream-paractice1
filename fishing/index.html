@@ -299,56 +299,97 @@ $("#locBtn").addEventListener("click", () => {
 $("#radius").addEventListener("change", () => lastCenter && searchAround(...lastCenter));
 ["#fToilet", "#fParking", "#fFacility"].forEach((s) => $(s).addEventListener("change", render));
 
-function buildQuery(lat, lon, r) {
+const NAME_RE = "釣|フィッシング|海づり|海つり|つり堀|づり公園|つり公園";
+// 1段目: 釣り場そのものだけ（軽い）
+function spotsQuery(lat, lon, r) {
   const a = `(around:${r},${lat},${lon})`;
-  return `[out:json][timeout:25];
+  return `[out:json][timeout:20];
 (
   nwr["leisure"="fishing"]${a};
   nwr["fishing"="yes"]${a};
   nwr["sport"="fishing"]${a};
   nwr["man_made"="pier"]["fishing"!="no"]${a};
-  nwr["leisure"~"^(park|sports_centre|pitch|water_park)$"]["name"~"釣|フィッシング|海づり|海つり|つり堀|づり公園|つり公園"]${a};
-  nwr["tourism"="attraction"]["name"~"釣|フィッシング|海づり|海つり|つり堀|づり公園|つり公園"]${a};
-)->.spots;
-.spots out center tags;
-nwr["amenity"="toilets"](around.spots:400);
-out center tags;
-nwr["amenity"="parking"](around.spots:400);
-out center tags;
-nwr["shop"="convenience"](around.spots:1000);
-out center tags;
+  nwr["leisure"~"^(park|sports_centre|pitch|water_park)$"]["name"~"${NAME_RE}"]${a};
+  nwr["tourism"="attraction"]["name"~"${NAME_RE}"]${a};
+);
+out center tags qt;`;
+}
+// 2段目: 上位の釣り場の周りだけトイレ・駐車場・コンビニを調べる
+function amenityQuery(list, lat, lon, r) {
+  const parts = list.map((s) => {
+    const la = s.lat.toFixed(5), lo = s.lon.toFixed(5);
+    return `nwr["amenity"~"^(toilets|parking)$"](around:400,${la},${lo});nwr["shop"="convenience"](around:1000,${la},${lo});`;
+  }).join("\n");
+  return `[out:json][timeout:25];
+(
+${parts}
 nwr["shop"="fishing"](around:${r + 5000},${lat},${lon});
-out center tags;`;
+);
+out center tags qt;`;
 }
 
-async function fetchOverpass(query, onRetry) {
-  let lastErr;
-  for (let i = 0; i < OVERPASS_SERVERS.length; i++) {
-    if (i > 0) onRetry(i);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 35000);
-    try {
-      const res = await fetch(OVERPASS_SERVERS[i], {
+// 複数サーバーに時間差で問い合わせ、最初に返ってきた結果を使う
+const HEDGE_MS = 7000, TOTAL_MS = 45000;
+function fetchOverpass(query, onHedge) {
+  return new Promise((resolve, reject) => {
+    const ctrls = [];
+    let done = false, failed = 0, started = 0, lastErr = null;
+    const finish = (fn, v) => { if (done) return; done = true; timers.forEach(clearTimeout); ctrls.forEach((c) => c.abort()); fn(v); };
+    const start = (i) => {
+      if (done || i >= OVERPASS_SERVERS.length) return;
+      started++;
+      if (i > 0) onHedge(i);
+      const ctrl = new AbortController(); ctrls.push(ctrl);
+      const url = OVERPASS_SERVERS[i];
+      fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: "data=" + encodeURIComponent(query),
         signal: ctrl.signal,
+      }).then(async (res) => {
+        if (!res.ok) throw new Error(res.status === 429 ? "アクセス集中" : "HTTP " + res.status);
+        const data = await res.json();
+        if (data.remark && /runtime error|timed out|out of memory/i.test(data.remark) && !(data.elements || []).length) throw new Error("サーバー側で時間切れ");
+        // 応答したサーバーを次回から先頭にする
+        const at = OVERPASS_SERVERS.indexOf(url);
+        if (at > 0) { OVERPASS_SERVERS.splice(at, 1); OVERPASS_SERVERS.unshift(url); }
+        finish(resolve, data);
+      }).catch((err) => {
+        if (done) return;
+        lastErr = err; failed++;
+        if (failed === started && started < OVERPASS_SERVERS.length) start(started); // 失敗したらすぐ次へ
+        else if (failed === OVERPASS_SERVERS.length) finish(reject, lastErr);
       });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      const data = await res.json();
-      // サーバー側タイムアウト時は 200 で remark が返る
-      if (data.remark && /runtime error|timed out/i.test(data.remark) && !(data.elements || []).length) throw new Error(data.remark);
-      return data;
-    } catch (err) {
-      lastErr = err;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  throw lastErr;
+    };
+    const timers = OVERPASS_SERVERS.map((_, i) => setTimeout(() => { if (started === i) start(i); }, i * HEDGE_MS));
+    timers.push(setTimeout(() => finish(reject, lastErr || new Error("時間切れ")), TOTAL_MS));
+  });
+}
+
+// 検索結果を1日キャッシュ
+const CACHE_KEY = "fishspot.cache.v1", CACHE_TTL = 24 * 3600 * 1000;
+function cacheKey(kind, lat, lon, r) { return `${kind}:${lat.toFixed(3)},${lon.toFixed(3)},${r}`; }
+function cacheGet(k) {
+  const c = loadJSON(CACHE_KEY, {}); const e = c[k];
+  return e && Date.now() - e.t < CACHE_TTL ? e.v : null;
+}
+function cachePut(k, v) {
+  const c = loadJSON(CACHE_KEY, {}); c[k] = { t: Date.now(), v };
+  const keys = Object.keys(c).sort((a, b) => c[b].t - c[a].t);
+  for (const old of keys.slice(12)) delete c[old];
+  saveJSON(CACHE_KEY, c);
+}
+async function cachedOverpass(k, query, onHedge) {
+  const hit = cacheGet(k); if (hit) return hit;
+  const data = await fetchOverpass(query, onHedge);
+  const slim = (data.elements || []).map((e) => ({ type: e.type, id: e.id, lat: e.lat, lon: e.lon, center: e.center, tags: e.tags }));
+  cachePut(k, slim);
+  return slim;
 }
 
 let reqSeq = 0;
+let amenityState = "idle"; // idle | loading | done | failed
+const MAX_AMENITY_SPOTS = 40;
 async function searchAround(lat, lon, label) {
   const r = +$("#radius").value;
   lastCenter = [lat, lon, label];
@@ -356,20 +397,37 @@ async function searchAround(lat, lon, label) {
   map.setView([lat, lon], r <= 5000 ? 13 : r <= 10000 ? 12 : 11);
   if (centerMarker) centerMarker.remove();
   centerMarker = L.circle([lat, lon], { radius: r, color: "#0d6e8f", weight: 1, fillOpacity: 0.04 }).addTo(map);
-  setStatus(`${label}の周辺${r / 1000}kmの釣り場を探しています…（10〜20秒かかることがあります）`);
+  setStatus(`${label}の周辺${r / 1000}kmの釣り場を探しています…`);
   $("#results").innerHTML = "";
-  layer.clearLayers(); markers.clear();
+  layer.clearLayers(); markers.clear(); spots = [];
+  const hedgeMsg = () => { if (seq === reqSeq) setStatus("サーバーが混んでいるので、別のサーバーにも問い合わせています…"); };
+
+  let spotEls;
   try {
-    const data = await fetchOverpass(buildQuery(lat, lon, r), (i) => {
-      if (seq === reqSeq) setStatus(`混んでいるので別のサーバー（${i + 1}/${OVERPASS_SERVERS.length}）で探しています…`);
-    });
-    if (seq !== reqSeq) return; // 新しい検索が始まっていたら捨てる
-    spots = analyze(data.elements || [], lat, lon);
-    render();
+    spotEls = await cachedOverpass(cacheKey("s", lat, lon, r), spotsQuery(lat, lon, r), hedgeMsg);
   } catch (err) {
     if (seq !== reqSeq) return;
     setStatus(`釣り場データの取得に失敗しました（${err.name === "AbortError" ? "時間切れ" : err.message || "通信エラー"}）。範囲を5kmにするか、少し待ってから再度お試しください。`, true);
+    return;
   }
+  if (seq !== reqSeq) return;
+  spots = analyze(spotEls, lat, lon);
+  if (!spots.length) { amenityState = "done"; render(); return; }
+  amenityState = "loading";
+  render();
+
+  // 2段目: 周辺施設。失敗しても1段目の結果は残す
+  const targets = spots.slice(0, MAX_AMENITY_SPOTS);
+  try {
+    const amenEls = await cachedOverpass(cacheKey("a", lat, lon, r), amenityQuery(targets, lat, lon, r), () => {});
+    if (seq !== reqSeq) return;
+    spots = analyze(spotEls.concat(amenEls), lat, lon);
+    amenityState = "done";
+  } catch (err) {
+    if (seq !== reqSeq) return;
+    amenityState = "failed";
+  }
+  render();
 }
 
 // ---------- 解析・スコア ----------
@@ -457,6 +515,7 @@ function filtered() {
 }
 
 function spotCard(s, { inSaved = false } = {}) {
+  const pending = !inSaved && amenityState !== "done";
   const tag = (ok, yes, no) => `<span class="tag ${ok ? "" : "no"}">${ok ? yes : no}</span>`;
   const n = s.near || {};
   const isSaved = !!saved[s.id];
@@ -466,11 +525,11 @@ function spotCard(s, { inSaved = false } = {}) {
       <span class="score ${scoreClass(s.score)}" title="初心者おすすめ度">${stars(s.score)} ${s.score}</span>
     </div>
     <div class="meta">${esc(s.cls.label)}${s.fromCenter != null && !inSaved ? `・中心から${fmtDist(s.fromCenter)}` : ""}${s.fee === "yes" ? "・有料" : ""}${s.opening ? `・営業時間 ${esc(s.opening)}` : ""}</div>
-    <div class="tags">
+    <div class="tags">${pending ? `<span class="tag no">${amenityState === "loading" ? "周辺情報を確認中…" : "周辺情報なし"}</span>` : `
       ${tag(s.has.toilet, `🚻 トイレ ${n.toilet ? fmtDist(n.toilet.d) : ""}`, "トイレ近くに情報なし")}
       ${tag(s.has.parking, `🅿️ 駐車場 ${n.parking ? fmtDist(n.parking.d) : ""}`, "駐車場近くに情報なし")}
       ${tag(s.has.konbini, `🏪 コンビニ ${n.konbini ? fmtDist(n.konbini.d) : ""}`, "コンビニ遠め")}
-      ${tag(s.has.tackle, `🎣 釣具店 ${n.tackle ? fmtDist(n.tackle.d) : ""}`, "釣具店情報なし")}
+      ${tag(s.has.tackle, `🎣 釣具店 ${n.tackle ? fmtDist(n.tackle.d) : ""}`, "釣具店情報なし")}`}
     </div>
     <div class="actions">
       <a class="btn ghost" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}">🚗 ルート</a>
@@ -489,7 +548,10 @@ function render() {
     $("#results").innerHTML = "";
     return;
   }
-  setStatus(`${label}の周辺で${spots.length}件見つかりました${list.length !== spots.length ? `（条件に合うのは${list.length}件）` : ""}。おすすめ度が高い順です。`);
+  const tail = amenityState === "loading" ? "トイレ・駐車場などの周辺情報を確認中です…"
+    : amenityState === "failed" ? "周辺情報（トイレ・駐車場など）は取得できなかったため、おすすめ度は施設の種類だけで出しています。"
+    : "おすすめ度が高い順です。";
+  setStatus(`${label}の周辺で${spots.length}件見つかりました${list.length !== spots.length ? `（条件に合うのは${list.length}件）` : ""}。${tail}`);
   $("#results").innerHTML = list.length
     ? list.slice(0, 60).map((s) => spotCard(s)).join("")
     : `<div class="card empty">条件に合う釣り場がありません。チェックを外してみてください。</div>`;
